@@ -144,7 +144,7 @@ Refund a confirmed charge (full if `amount=None`, partial otherwise).
 
 ```python
 def refund(self, transaction_id: str, amount: Decimal | None = None, reason: str = "") -> ChargeResult:
-    """Refund a confirmed charge. Returns CONFIRMED or PENDING."""
+    """Refund a confirmed charge. Returns REFUNDED, PENDING, or FAILED."""
 ```
 
 **Enable with:** `SUPPORTS_REFUND = True`

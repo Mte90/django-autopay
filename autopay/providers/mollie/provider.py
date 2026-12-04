@@ -548,10 +548,12 @@ class MollieAutopayProvider(AutopayProvider):
         Args:
             transaction_id: The payment ID to refund
             amount: Partial refund amount (None for full refund)
-            reason: Refund reason (stored in metadata)
+            reason: Refund reason (stored in description)
 
         Returns:
-            ChargeResult with refund status
+            ChargeResult: REFUNDED when Mollie completes the refund, PENDING
+            while it processes, FAILED on errors — errors are mapped, never
+            raised raw.
         """
         from django.utils import timezone as django_timezone
 
@@ -574,14 +576,41 @@ class MollieAutopayProvider(AutopayProvider):
 
             refund = self.client.payments_refunds.create(transaction_id, refund_payload)
 
+            # Mollie refund status: refunded (terminal success), queued/pending/
+            # processing (in flight), canceled/failed (terminal negative).
+            refund_status = getattr(refund, "status", None)
+            if refund_status == "refunded":
+                return ChargeResult(
+                    status=ChargeStatus.REFUNDED,
+                    message="Refund processed successfully",
+                    transaction_id=getattr(refund, "id", ""),
+                    raw_response=dict(refund),
+                    amount_charged=refund_amount,
+                    currency=payment_currency,
+                    requires_action=None,
+                    created_at=django_timezone.now(),
+                )
+            if refund_status in ("canceled", "failed"):
+                # Terminal negative states: the refund did not go through.
+                return ChargeResult(
+                    status=ChargeStatus.FAILED,
+                    message=f"Refund {refund_status} on Mollie side",
+                    transaction_id=getattr(refund, "id", ""),
+                    raw_response=dict(refund),
+                    amount_charged=None,
+                    currency=payment_currency,
+                    requires_action=None,
+                    created_at=django_timezone.now(),
+                )
+            # queued / pending / processing / unexpected: accepted, settlement still processing
             return ChargeResult(
-                status=ChargeStatus.CONFIRMED,
-                message="Refund processed successfully",
+                status=ChargeStatus.PENDING,
+                message=f"Refund pending on Mollie side (status={refund_status or 'unknown'})",
                 transaction_id=getattr(refund, "id", ""),
                 raw_response=dict(refund),
                 amount_charged=refund_amount,
                 currency=payment_currency,
-                requires_action=False,
+                requires_action=None,
                 created_at=django_timezone.now(),
             )
         except Exception as e:
@@ -592,7 +621,7 @@ class MollieAutopayProvider(AutopayProvider):
                 transaction_id=transaction_id,
                 raw_response={"error": str(e)},
                 amount_charged=None,
-                currency="",
-                requires_action=False,
+                currency=None,
+                requires_action=None,
                 created_at=django_timezone.now(),
             )

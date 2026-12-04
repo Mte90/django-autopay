@@ -785,6 +785,7 @@ class TestMollieRefund:
 
         mock_refund = MagicMock()
         mock_refund.id = "rf_refund_123"
+        mock_refund.status = "refunded"
         mock_refund.amount = {"currency": "EUR", "value": "10.00"}
 
         mollie_client_mock.payments.get.return_value = mock_payment
@@ -792,7 +793,7 @@ class TestMollieRefund:
 
         result = mollie_provider.refund("tr_refund_123")
 
-        assert result.status == ChargeStatus.CONFIRMED
+        assert result.status == ChargeStatus.REFUNDED
         assert result.transaction_id == "rf_refund_123"
         assert result.amount_charged == Decimal("10.00")
         assert result.currency == "EUR"
@@ -806,6 +807,7 @@ class TestMollieRefund:
 
         mock_refund = MagicMock()
         mock_refund.id = "rf_partial"
+        mock_refund.status = "refunded"
         mock_refund.amount = {"currency": "USD", "value": "25.00"}
 
         mollie_client_mock.payments.get.return_value = mock_payment
@@ -813,7 +815,7 @@ class TestMollieRefund:
 
         result = mollie_provider.refund("tr_refund_partial", amount=Decimal("25.00"))
 
-        assert result.status == ChargeStatus.CONFIRMED
+        assert result.status == ChargeStatus.REFUNDED
         assert result.amount_charged == Decimal("25.00")
         assert result.currency == "USD"
 
@@ -829,15 +831,52 @@ class TestMollieRefund:
 
         mock_refund = MagicMock()
         mock_refund.id = "rf_reason"
+        mock_refund.status = "refunded"
 
         mollie_client_mock.payments.get.return_value = mock_payment
         mollie_client_mock.payments_refunds.create.return_value = mock_refund
 
         result = mollie_provider.refund("tr_refund_reason", reason="Customer request")
 
-        assert result.status == ChargeStatus.CONFIRMED
+        assert result.status == ChargeStatus.REFUNDED
         call_args = mollie_client_mock.payments_refunds.create.call_args
         assert call_args[0][1]["description"] == "Customer request"
+
+    def test_refund_pending_status(self, mollie_provider, mollie_client_mock):
+        """Refund created but queued: PENDING."""
+        mock_payment = MagicMock()
+        mock_payment.id = "tr_refund_queued"
+        mock_payment.amount = {"currency": "EUR", "value": "10.00"}
+
+        mock_refund = MagicMock()
+        mock_refund.id = "rf_queued"
+        mock_refund.status = "queued"
+
+        mollie_client_mock.payments.get.return_value = mock_payment
+        mollie_client_mock.payments_refunds.create.return_value = mock_refund
+
+        result = mollie_provider.refund("tr_refund_queued")
+
+        assert result.status == ChargeStatus.PENDING
+        assert "queued" in result.message
+
+    def test_refund_failed_status(self, mollie_provider, mollie_client_mock):
+        """Terminal failed refund status: FAILED."""
+        mock_payment = MagicMock()
+        mock_payment.id = "tr_refund_failed"
+        mock_payment.amount = {"currency": "EUR", "value": "10.00"}
+
+        mock_refund = MagicMock()
+        mock_refund.id = "rf_failed"
+        mock_refund.status = "failed"
+
+        mollie_client_mock.payments.get.return_value = mock_payment
+        mollie_client_mock.payments_refunds.create.return_value = mock_refund
+
+        result = mollie_provider.refund("tr_refund_failed")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "failed" in result.message
 
     def test_refund_error(self, mollie_provider, mollie_client_mock):
         """Test refund failure."""

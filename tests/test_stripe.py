@@ -470,6 +470,10 @@ class TestCapabilityFlags:
         """SUPPORTS_REFRESH is True."""
         assert StripeAutopayProvider.SUPPORTS_REFRESH is True
 
+    def test_refund_supported(self):
+        """SUPPORTS_REFUND is True."""
+        assert StripeAutopayProvider.SUPPORTS_REFUND is True
+
     def test_webhook_verification_supported(self):
         """SUPPORTS_WEBHOOK_VERIFICATION is True."""
         assert StripeAutopayProvider.SUPPORTS_WEBHOOK_VERIFICATION is True
@@ -1692,6 +1696,198 @@ class TestConfirmRefreshBranchCoverage:
             assert result.metadata["mandate"] == "mandate_123"
 
             mock_detach.assert_called_once_with("pm_test123")
+
+
+class TestRefund:
+    """Test refund capability: POST /v1/refunds."""
+
+    @staticmethod
+    def _mock_refund(status="succeeded", amount=1050, currency="eur", refund_id="re_test123"):
+        mock_refund = MagicMock()
+        mock_refund.id = refund_id
+        mock_refund.status = status
+        mock_refund.amount = amount
+        mock_refund.currency = currency
+        mock_refund.to_dict.return_value = {"id": refund_id, "status": status}
+        return mock_refund
+
+    def test_refund_full(self, stripe_provider):
+        """Full refund: no amount in params, REFUNDED result."""
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            return_value=self._mock_refund(),
+        ) as mock_create:
+            result = stripe_provider.refund("pi_test123")
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.message == "Refund processed successfully"
+        assert result.transaction_id == "re_test123"
+        assert result.amount_charged == Decimal("10.50")
+        assert result.currency == "EUR"
+        assert result.requires_action is None
+
+        # Full refund: params carry no amount
+        mock_create.assert_called_once()
+        assert mock_create.call_args[0][0] == {"payment_intent": "pi_test123"}
+
+    def test_refund_partial(self, stripe_provider):
+        """Partial refund: intent currency retrieved, amount in minor units."""
+        mock_intent = MagicMock()
+        mock_intent.currency = "eur"
+
+        with patch.object(
+            stripe_provider.stripe_client.v1.payment_intents,
+            "retrieve",
+            return_value=mock_intent,
+        ) as mock_retrieve, patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            return_value=self._mock_refund(amount=550),
+        ) as mock_create:
+            result = stripe_provider.refund("pi_test123", amount=Decimal("5.50"))
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.amount_charged == Decimal("5.50")
+        assert result.currency == "EUR"
+
+        mock_retrieve.assert_called_once_with("pi_test123")
+        params = mock_create.call_args[0][0]
+        assert params["payment_intent"] == "pi_test123"
+        assert params["amount"] == 550
+
+    def test_refund_partial_intent_lookup_fails(self, stripe_provider):
+        """Intent retrieval error on partial refund: FAILED, no refund created."""
+        mock_error = stripe.error.InvalidRequestError(
+            "No such payment_intent: pi_missing",
+            param="payment_intent",
+            json_body={"error": {"message": "No such payment_intent: pi_missing"}},
+        )
+
+        with patch.object(
+            stripe_provider.stripe_client.v1.payment_intents,
+            "retrieve",
+            side_effect=mock_error,
+        ), patch.object(stripe_provider.stripe_client.v1.refunds, "create") as mock_create:
+            result = stripe_provider.refund("pi_missing", amount=Decimal("5.50"))
+
+        assert result.status == ChargeStatus.FAILED
+        assert "Refund failed" in result.message
+        mock_create.assert_not_called()
+
+    def test_refund_reason_enum(self, stripe_provider):
+        """Stripe reason enum values pass through as reason."""
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            return_value=self._mock_refund(),
+        ) as mock_create:
+            stripe_provider.refund("pi_test123", reason="requested_by_customer")
+
+        assert mock_create.call_args[0][0]["reason"] == "requested_by_customer"
+
+    def test_refund_reason_free_text_goes_to_metadata(self, stripe_provider):
+        """Free-text reason is stored in metadata, not the enum-only reason field."""
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            return_value=self._mock_refund(),
+        ) as mock_create:
+            stripe_provider.refund("pi_test123", reason="Customer request")
+
+        params = mock_create.call_args[0][0]
+        assert "reason" not in params
+        assert params["metadata"] == {"refund_reason": "Customer request"}
+
+    def test_refund_pending_status(self, stripe_provider):
+        """Refund accepted but still processing: PENDING."""
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            return_value=self._mock_refund(status="pending"),
+        ):
+            result = stripe_provider.refund("pi_test123")
+
+        assert result.status == ChargeStatus.PENDING
+        assert "pending" in result.message
+
+    def test_refund_failed_status(self, stripe_provider):
+        """Terminal failed refund status: FAILED."""
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            return_value=self._mock_refund(status="failed"),
+        ):
+            result = stripe_provider.refund("pi_test123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "failed" in result.message
+
+    def test_refund_already_refunded_error(self, stripe_provider):
+        """InvalidRequestError (already refunded): FAILED, no raise."""
+        mock_error = stripe.error.InvalidRequestError(
+            "Charge already refunded.",
+            param="payment_intent",
+            code="charge_already_refunded",
+            json_body={"error": {"message": "Charge already refunded.", "code": "charge_already_refunded"}},
+        )
+
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            side_effect=mock_error,
+        ):
+            result = stripe_provider.refund("pi_test123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "Refund failed" in result.message
+        assert result.raw_response["error"]["code"] == "charge_already_refunded"
+
+    def test_refund_auth_error(self, stripe_provider):
+        """AuthenticationError: FAILED with auth message."""
+        mock_error = stripe.error.AuthenticationError(
+            "Invalid API key",
+            json_body={"error": {"message": "Invalid API key"}},
+        )
+
+        with patch.object(
+            stripe_provider.stripe_client.v1.refunds,
+            "create",
+            side_effect=mock_error,
+        ):
+            result = stripe_provider.refund("pi_test123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "Stripe auth error" in result.message
+
+
+class TestFacadeRefundRoundTrip:
+    """Acceptance: Payments.refund("stripe", ...) dispatches to the provider."""
+
+    def test_facade_refund_stripe_round_trip(self, stripe_provider):
+        """The facade refund branch reaches the Stripe provider and maps REFUNDED."""
+        from autopay.core.facade import Payments
+
+        mock_refund = MagicMock()
+        mock_refund.id = "re_test123"
+        mock_refund.status = "succeeded"
+        mock_refund.amount = 1050
+        mock_refund.currency = "eur"
+        mock_refund.to_dict.return_value = {"id": "re_test123", "status": "succeeded"}
+
+        mock_intent = MagicMock()
+        mock_intent.currency = "eur"
+
+        with patch.object(
+            stripe_provider.stripe_client.v1.payment_intents, "retrieve", return_value=mock_intent
+        ), patch.object(stripe_provider.stripe_client.v1.refunds, "create", return_value=mock_refund), patch(
+            "autopay.core.facade.provider_factory", return_value=stripe_provider
+        ):
+            result = Payments.refund("stripe", "pi_test123", Decimal("10.50"), "Customer request")
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.amount_charged == Decimal("10.50")
+        assert result.currency == "EUR"
 
 
 

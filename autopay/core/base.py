@@ -182,8 +182,9 @@ class AutopayProvider(BasicProvider):
 
         Optional capability (SUPPORTS_REFUND): the three gateways support it,
         but remains optional in the package because the refund may also pass through
-        from the gateway dashboard. Returns ChargeResult with status=CONFIRMED
-        (refund executed) or PENDING (processing on gateway side).
+        from the gateway dashboard. Returns ChargeResult with status=REFUNDED
+        (refund executed), PENDING (processing on gateway side), or FAILED
+        (API error, e.g. already refunded).
         """
         if not self.SUPPORTS_REFUND:
             raise NotImplementedError(f"{type(self).__name__} does not support refunds")

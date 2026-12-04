@@ -38,6 +38,7 @@ class StripeAutopayProvider(AutopayProvider, StripeProviderV3):
     SUPPORTS_REVOKE = True
     SUPPORTS_VALIDATE = True
     SUPPORTS_REFRESH = True
+    SUPPORTS_REFUND = True
     SUPPORTS_WEBHOOK_VERIFICATION = True
 
     # Zero-decimal currencies (1 minor unit = 1 whole unit)
@@ -345,6 +346,109 @@ class StripeAutopayProvider(AutopayProvider, StripeProviderV3):
         """Retrieve the status of a PaymentIntent."""
         intent = self.stripe_client.v1.payment_intents.retrieve(transaction_id)
         return self._parse_intent(intent)
+
+    # -- capability: refund ------------------------------------------------
+
+    # Stripe's reason is an enum; anything else must not be sent as reason.
+    REFUND_REASONS: ClassVar[set[str]] = {"duplicate", "fraudulent", "requested_by_customer"}
+
+    def refund(self, transaction_id: str, amount: Decimal | None = None, reason: str = "") -> ChargeResult:
+        """POST /v1/refunds — full refund on omitted amount, partial otherwise.
+
+        Args:
+            transaction_id: The PaymentIntent ID (pi_...) to refund
+            amount: Partial refund amount (None = full refund)
+            reason: Refund reason. Stripe's reason is an enum (duplicate,
+                fraudulent, requested_by_customer); free text goes to metadata.
+
+        Returns:
+            ChargeResult: REFUNDED when the refund succeeds, PENDING while it
+            processes, FAILED on API errors (already-refunded, amount
+            mismatch, auth) — API errors are mapped, never raised raw.
+        """
+        try:
+            params: dict[str, Any] = {"payment_intent": transaction_id}
+            if amount is not None:
+                # Stripe amounts are minor units of the intent's currency
+                intent = self.stripe_client.v1.payment_intents.retrieve(transaction_id)
+                params["amount"] = self._to_minor_units(amount, intent.currency)
+            if reason:
+                if reason in self.REFUND_REASONS:
+                    params["reason"] = reason
+                else:
+                    params["metadata"] = {"refund_reason": reason[:500]}
+            refund = self.stripe_client.v1.refunds.create(params)
+        except stripe.error.AuthenticationError as e:
+            return ChargeResult(
+                status=ChargeStatus.FAILED,
+                message=f"Stripe auth error: {e}",
+                transaction_id=None,
+                raw_response=e.json_body or {},
+                amount_charged=None,
+                currency=None,
+                requires_action=None,
+                created_at=django_timezone.now(),
+            )
+        except stripe.error.StripeError as e:
+            # InvalidRequestError: already_refunded, amount_too_large, resource_missing
+            return ChargeResult(
+                status=ChargeStatus.FAILED,
+                message=f"Refund failed: {e}",
+                transaction_id=None,
+                raw_response=e.json_body or {},
+                amount_charged=None,
+                currency=None,
+                requires_action=None,
+                created_at=django_timezone.now(),
+            )
+        return self._parse_refund(refund)
+
+    def _parse_refund(self, refund) -> ChargeResult:
+        """Map a Stripe Refund object to a ChargeResult.
+
+        Refund status per Stripe: pending, requires_action, succeeded,
+        failed, canceled (nullable).
+        """
+        now = django_timezone.now()
+        status = refund.status
+        refund_id = refund.id
+        currency = (refund.currency or "").upper()
+        amount = self._minor_to_amount(refund.amount, currency) if refund.amount else None
+
+        if status == "succeeded":
+            return ChargeResult(
+                status=ChargeStatus.REFUNDED,
+                message="Refund processed successfully",
+                transaction_id=refund_id,
+                raw_response=refund.to_dict(),
+                amount_charged=amount,
+                currency=currency,
+                requires_action=None,
+                created_at=now,
+            )
+        if status in ("failed", "canceled"):
+            # Terminal negative states: the refund did not go through.
+            return ChargeResult(
+                status=ChargeStatus.FAILED,
+                message=f"Refund {status} on Stripe side",
+                transaction_id=refund_id,
+                raw_response=refund.to_dict(),
+                amount_charged=None,
+                currency=currency,
+                requires_action=None,
+                created_at=now,
+            )
+        # pending / requires_action / unexpected: accepted, settlement still processing
+        return ChargeResult(
+            status=ChargeStatus.PENDING,
+            message=f"Refund pending on Stripe side (status={status or 'unknown'})",
+            transaction_id=refund_id,
+            raw_response=refund.to_dict(),
+            amount_charged=amount,
+            currency=currency,
+            requires_action=None,
+            created_at=now,
+        )
 
     def list_saved_methods(self, customer_id: str) -> list[SavedMethod]:
         """List all saved payment methods for a customer."""
