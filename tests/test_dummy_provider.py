@@ -21,6 +21,7 @@ class TestDummyAutopayProvider:
         assert provider.SUPPORTS_REVOKE is True
         assert provider.SUPPORTS_VALIDATE is True
         assert provider.SUPPORTS_REFRESH is True
+        assert provider.SUPPORTS_REFUND is True
         assert provider.SUPPORTS_WEBHOOK_VERIFICATION is False
 
     def test_charge_off_session_success(self):
@@ -230,6 +231,66 @@ class TestDummyAutopayProvider:
         assert result.transaction_id == "evt_123"
 
 
+class TestDummyRefund:
+    """Tests for the simulated refund."""
+
+    @staticmethod
+    def _charge(provider, method_id="pm_success", amount="10.00", currency="EUR"):
+        saved_method = SavedMethod(
+            gateway="dummy",
+            gateway_customer_id="cust_123",
+            gateway_method_id=method_id,
+            method_type="card",
+            display_label="Test Card",
+        )
+        return provider.charge_off_session(saved_method, Decimal(amount), currency)
+
+    def test_refund_full(self):
+        """Full refund refunds the charged amount and marks the charge refunded."""
+        provider = DummyAutopayProvider()
+        charge = self._charge(provider, amount="10.00", currency="EUR")
+
+        result = provider.refund(charge.transaction_id)
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.message == "Refund succeeded (dummy)"
+        assert result.transaction_id.startswith("dummy_refund_")
+        assert result.amount_charged == Decimal("10.00")
+        assert result.currency == "EUR"
+        assert provider._charges[charge.transaction_id]["status"] == "refunded"
+
+    def test_refund_partial(self):
+        """Partial refund refunds the given amount."""
+        provider = DummyAutopayProvider()
+        charge = self._charge(provider, amount="10.00", currency="USD")
+
+        result = provider.refund(charge.transaction_id, amount=Decimal("3.00"))
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.amount_charged == Decimal("3.00")
+        assert result.currency == "USD"
+
+    def test_refund_unknown_transaction(self):
+        """Unknown transaction: FAILED, no raise."""
+        provider = DummyAutopayProvider()
+
+        result = provider.refund("dummy_charge_missing")
+
+        assert result.status == ChargeStatus.FAILED
+        assert result.raw_response["error"] == "transaction_not_found"
+        assert "dummy_charge_missing" in result.message
+
+    def test_refund_pending_magic(self):
+        """Transaction ID containing 'pending': PENDING outcome."""
+        provider = DummyAutopayProvider()
+        charge = self._charge(provider, method_id="pm_pending")
+
+        result = provider.refund(charge.transaction_id)
+
+        assert result.status == ChargeStatus.PENDING
+        assert "pending" in result.message
+
+
 class TestDummyProviderIntegration:
     """Integration tests for DummyAutopayProvider with facade."""
 
@@ -256,6 +317,32 @@ class TestDummyProviderIntegration:
         )
 
         assert result.status == ChargeStatus.CONFIRMED
+
+    @pytest.mark.django_db
+    def test_dummy_provider_via_facade_refund(self, user):
+        """Refund via facade with dummy provider round-trips to REFUNDED."""
+        from autopay.core.models import SavedPaymentMethod
+
+        sm = SavedPaymentMethod.objects.create(
+            user=user,
+            gateway="dummy",
+            gateway_customer_id="cust_123",
+            gateway_method_id="pm_success",
+            method_type="card",
+            display_label="Test Card",
+            is_active=True,
+        )
+
+        charge = Payments.charge_off_session(
+            saved_method=sm.as_saved_method(),
+            amount=Decimal("25.00"),
+            currency="USD",
+        )
+        result = Payments.refund("dummy", charge.transaction_id)
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.amount_charged == Decimal("25.00")
+        assert result.currency == "USD"
 
     @pytest.mark.django_db
     def test_dummy_provider_via_facade_validate(self, user):

@@ -408,6 +408,7 @@ class DummyAutopayProvider(AutopayProvider):
 
 **Key behaviors:**
 - `charge_off_session()`: Generates `dummy_charge_{id}_{timestamp}` transaction IDs; simulates failure/decline based on method ID
+- `refund()`: Simulates refund — full/partial; unknown transaction → FAILED, `pending` in the transaction ID → PENDING
 - `list_saved_methods()`: Returns methods from internal `_methods` dict
 - `validate_method()`: Returns `ValidationResult` without `reason` field
 

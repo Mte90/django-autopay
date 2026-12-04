@@ -1,6 +1,6 @@
 """Dummy provider for testing and development.
 
-Simulates charge off-session, refresh, and webhook events without network calls.
+Simulates charge off-session, refund, refresh, and webhook events without network calls.
 Useful for local development and testing webhook flows.
 """
 from datetime import datetime, timedelta, timezone
@@ -19,13 +19,14 @@ from autopay.core.saved_method import SavedMethod
 
 
 class DummyAutopayProvider(AutopayProvider):
-    """Dummy provider for test/dev. Simulates charge, refresh, webhook without network."""
+    """Dummy provider for test/dev. Simulates charge, refund, refresh, webhook without network."""
 
     SUPPORTS_OFF_SESSION_CHARGE = True
     SUPPORTS_LIST_METHODS = True
     SUPPORTS_REVOKE = True
     SUPPORTS_VALIDATE = True
     SUPPORTS_REFRESH = True
+    SUPPORTS_REFUND = True
     SUPPORTS_WEBHOOK_VERIFICATION = False  # Dummy does not verify signatures
 
     def __init__(self, **kwargs: Any) -> None:
@@ -83,6 +84,51 @@ class DummyAutopayProvider(AutopayProvider):
             currency=currency,
             message="Charge succeeded (dummy)",
             raw_response={"id": transaction_id, "status": "succeeded"},
+            requires_action=None,
+            created_at=datetime.now(timezone.utc),
+        )
+
+    def refund(self, transaction_id: str, amount: Decimal | None = None, reason: str = "") -> ChargeResult:
+        """Simulate refund. Full refund on omitted amount, partial otherwise.
+
+        Outcome by transaction ID, mirroring the charge magic strings:
+        unknown transaction → FAILED, "pending" in the ID → PENDING,
+        otherwise REFUNDED.
+        """
+        charge = self._charges.get(transaction_id)
+        if charge is None:
+            return ChargeResult(
+                status=ChargeStatus.FAILED,
+                message=f"Unknown dummy transaction: {transaction_id}",
+                transaction_id=transaction_id,
+                raw_response={"error": "transaction_not_found"},
+                amount_charged=None,
+                currency=None,
+                requires_action=None,
+                created_at=datetime.now(timezone.utc),
+            )
+        if "pending" in transaction_id:
+            return ChargeResult(
+                status=ChargeStatus.PENDING,
+                message="Refund pending (dummy)",
+                transaction_id=transaction_id,
+                raw_response={"id": transaction_id, "status": "pending"},
+                amount_charged=Decimal(charge["amount"]),
+                currency=charge["currency"],
+                requires_action=None,
+                created_at=datetime.now(timezone.utc),
+            )
+
+        refund_amount = amount if amount is not None else Decimal(charge["amount"])
+        charge["status"] = "refunded"
+        refund_id = f"dummy_refund_{transaction_id}_{datetime.now(timezone.utc).timestamp()}"
+        return ChargeResult(
+            status=ChargeStatus.REFUNDED,
+            message="Refund succeeded (dummy)",
+            transaction_id=refund_id,
+            raw_response={"id": refund_id, "status": "refunded"},
+            amount_charged=refund_amount,
+            currency=charge["currency"],
             requires_action=None,
             created_at=datetime.now(timezone.utc),
         )
