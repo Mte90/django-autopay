@@ -54,6 +54,7 @@ class PaypalAutopayProvider(AutopayProvider):
     SUPPORTS_REVOKE = True
     SUPPORTS_VALIDATE = True
     SUPPORTS_REFRESH = True
+    SUPPORTS_REFUND = True
     SUPPORTS_WEBHOOK_VERIFICATION = True
 
     # Shared OAuth cache at class/process level, keyed by client_id
@@ -115,11 +116,19 @@ class PaypalAutopayProvider(AutopayProvider):
             "Content-Type": "application/json",
         }
 
-    def _api_post(self, path: str, body: dict, idempotency_key: str | None = None) -> dict:
+    def _api_post(
+        self,
+        path: str,
+        body: dict,
+        idempotency_key: str | None = None,
+        prefer: str | None = None,
+    ) -> dict:
         """Executes a POST request to the PayPal API."""
         headers = self._api_headers()
         if idempotency_key:
             headers["PayPal-Request-Id"] = idempotency_key
+        if prefer:
+            headers["Prefer"] = prefer
 
         r = requests.post(f"{self.endpoint}{path}", json=body, headers=headers, timeout=self.timeout)
         return {"status_code": r.status_code, "body": r.json() if r.content else {}}
@@ -465,6 +474,125 @@ class PaypalAutopayProvider(AutopayProvider):
         """GET /v2/checkout/orders/<id> to poll the status."""
         resp = self._api_get(f"/v2/checkout/orders/{transaction_id}")
         return self._parse_charge_response(resp)
+
+    # -- capability: refund -----------------------------------------------
+
+    def refund(self, transaction_id: str, amount: Decimal | None = None, reason: str = "") -> ChargeResult:
+        """POST /v2/payments/captures/<capture_id>/refunds.
+
+        Args:
+            transaction_id: The PayPal CAPTURE ID to refund. Not the Orders-v2
+                order ID stored by charge_off_session — PayPal refunds operate
+                on captures.
+            amount: Partial refund amount (None = full refund of the capture)
+            reason: Buyer-facing refund note, sent as note_to_payer
+
+        Returns:
+            ChargeResult: REFUNDED when PayPal completes the refund, PENDING
+            while it processes, FAILED on API errors (already-refunded,
+            amount mismatch, auth) — API errors are mapped, never raised raw.
+        """
+        body: dict[str, Any] = {}
+        if amount is not None:
+            # PayPal requires amount.currency_code on partial refunds: read the capture's currency.
+            capture_resp = self._api_get(f"/v2/payments/captures/{transaction_id}")
+            if capture_resp["status_code"] != 200:
+                return self._refund_failed(capture_resp["status_code"], capture_resp["body"])
+            currency_code = (capture_resp["body"].get("amount") or {}).get("currency_code")
+            amount_str = str(amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+            body["amount"] = {"value": amount_str, "currency_code": currency_code}
+        if reason:
+            body["note_to_payer"] = reason[:255]
+
+        resp = self._api_post(
+            f"/v2/payments/captures/{transaction_id}/refunds",
+            body,
+            prefer="return=representation",
+        )
+        if 200 <= resp["status_code"] < 300:
+            return self._parse_refund_response(resp["body"])
+        return self._refund_failed(resp["status_code"], resp["body"])
+
+    def _parse_refund_response(self, body: dict) -> ChargeResult:
+        """Map a 2xx refund body (refund resource) to a ChargeResult.
+
+        Refund status values per PayPal v2: COMPLETED, PENDING, FAILED, CANCELLED.
+        """
+        now = django_timezone.now()
+        status = body.get("status", "")
+        refund_amount = body.get("amount") or {}
+        amount_value = refund_amount.get("value")
+        currency_code = refund_amount.get("currency_code")
+
+        if status == "COMPLETED":
+            return ChargeResult(
+                status=ChargeStatus.REFUNDED,
+                message="Refund processed successfully",
+                transaction_id=body.get("id", ""),
+                raw_response=body,
+                amount_charged=Decimal(amount_value) if amount_value else None,
+                currency=currency_code,
+                requires_action=None,
+                created_at=now,
+            )
+        if status in ("FAILED", "CANCELLED"):
+            # Terminal negative states: the refund did not go through.
+            return ChargeResult(
+                status=ChargeStatus.FAILED,
+                message=f"Refund {status.lower()} on PayPal side",
+                transaction_id=body.get("id", ""),
+                raw_response=body,
+                amount_charged=None,
+                currency=currency_code,
+                requires_action=None,
+                created_at=now,
+            )
+        # PENDING (or any unexpected status): accepted, settlement still processing.
+        return ChargeResult(
+            status=ChargeStatus.PENDING,
+            message=f"Refund pending on PayPal side (status={status or 'unknown'})",
+            transaction_id=body.get("id", ""),
+            raw_response=body,
+            amount_charged=Decimal(amount_value) if amount_value else None,
+            currency=currency_code,
+            requires_action=None,
+            created_at=now,
+        )
+
+    def _refund_failed(self, status_code: int, body: dict) -> ChargeResult:
+        """Map a refund API error to a FAILED ChargeResult — never raise raw.
+
+        Handles both the real PayPal v2 top-level error shape
+        ({name, details, message}) and the nested {"error": {...}} shape.
+        """
+        now = django_timezone.now()
+        error = body.get("error") if isinstance(body, dict) else None
+        if not isinstance(error, dict):
+            error = body if isinstance(body, dict) and ("name" in body or "message" in body) else {}
+        error_name = error.get("name", "UNKNOWN")
+        error_details = error.get("details", []) or []
+        error_message = error.get("message", f"HTTP {status_code}")
+        structured_error = {
+            "name": error_name,
+            "details": error_details,
+            "message": error_message,
+        }
+
+        if status_code == 401:
+            message = "PayPal API OAuth authentication failed — retryable"
+        else:
+            message = f"Refund failed: {error_message}"
+
+        return ChargeResult(
+            status=ChargeStatus.FAILED,
+            message=message,
+            transaction_id=None,
+            raw_response={"status_code": status_code, "body": body, "structured_error": structured_error},
+            amount_charged=None,
+            currency=None,
+            requires_action=None,
+            created_at=now,
+        )
 
     # -- capability: list_saved_methods -----------------------------------
 

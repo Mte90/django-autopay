@@ -2,6 +2,7 @@
 
 Uses responses to mock HTTP calls. Zero real network.
 """
+import json
 from decimal import Decimal
 from unittest.mock import MagicMock, patch
 
@@ -981,6 +982,10 @@ class TestCapabilityFlags:
     def test_supports_refresh(self, paypal_provider):
         """SUPPORTS_REFRESH = True."""
         assert paypal_provider.SUPPORTS_REFRESH is True
+
+    def test_supports_refund(self, paypal_provider):
+        """SUPPORTS_REFUND = True."""
+        assert paypal_provider.SUPPORTS_REFUND is True
 
     def test_is_autopay_capable(self, paypal_provider):
         """is_autopay_capable returns True."""
@@ -2417,3 +2422,346 @@ class TestListAndValidateBranches:
         assert result.is_valid is True
         assert result.is_expired is False
         assert result.needs_refresh is False
+
+
+class TestRefund:
+    """Test refund capability: POST /v2/payments/captures/<id>/refunds."""
+
+    @responses.activate
+    def test_refund_full(self, paypal_provider):
+        """Full refund: no amount in the request body, REFUNDED result."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={
+                "id": "ref_123",
+                "status": "COMPLETED",
+                "amount": {"value": "99.99", "currency_code": "EUR"},
+            },
+            status=201,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.message == "Refund processed successfully"
+        assert result.transaction_id == "ref_123"
+        assert result.amount_charged == Decimal("99.99")
+        assert result.currency == "EUR"
+        assert result.requires_action is None
+
+        # Full refund: request body carries no amount
+        refund_request = json.loads(responses.calls[1].request.body)
+        assert "amount" not in refund_request
+        # Full representation requested from PayPal
+        assert responses.calls[1].request.headers["Prefer"] == "return=representation"
+
+    @responses.activate
+    def test_refund_full_with_reason(self, paypal_provider):
+        """Reason is sent to PayPal as note_to_payer."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={"id": "ref_123", "status": "COMPLETED"},
+            status=201,
+        )
+
+        result = paypal_provider.refund("cap_123", reason="Returned item")
+
+        assert result.status == ChargeStatus.REFUNDED
+        refund_request = json.loads(responses.calls[1].request.body)
+        assert refund_request["note_to_payer"] == "Returned item"
+
+    @responses.activate
+    def test_refund_reason_truncated_to_255(self, paypal_provider):
+        """note_to_payer is capped at 255 characters."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={"id": "ref_123", "status": "COMPLETED"},
+            status=201,
+        )
+
+        paypal_provider.refund("cap_123", reason="x" * 300)
+
+        refund_request = json.loads(responses.calls[1].request.body)
+        assert len(refund_request["note_to_payer"]) == 255
+
+    @responses.activate
+    def test_refund_partial(self, paypal_provider):
+        """Partial refund: capture currency looked up, amount quantized to 2 decimals."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.GET,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123",
+            json={
+                "id": "cap_123",
+                "status": "COMPLETED",
+                "amount": {"value": "99.99", "currency_code": "EUR"},
+            },
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={
+                "id": "ref_123",
+                "status": "COMPLETED",
+                "amount": {"value": "5.50", "currency_code": "EUR"},
+            },
+            status=201,
+        )
+
+        result = paypal_provider.refund("cap_123", amount=Decimal("5.5"))
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.amount_charged == Decimal("5.50")
+        assert result.currency == "EUR"
+
+        # Partial refund: amount with the capture's currency, quantized to 0.01
+        assert responses.calls[1].request.method == "GET"
+        refund_request = json.loads(responses.calls[2].request.body)
+        assert refund_request["amount"] == {"value": "5.50", "currency_code": "EUR"}
+
+    @responses.activate
+    def test_refund_partial_capture_not_found(self, paypal_provider):
+        """Capture lookup fails: FAILED result, no refund POST issued."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.GET,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/missing",
+            json={
+                "name": "RESOURCE_NOT_FOUND",
+                "message": "The specified resource does not exist.",
+            },
+            status=404,
+        )
+
+        result = paypal_provider.refund("missing", amount=Decimal("5.00"))
+
+        assert result.status == ChargeStatus.FAILED
+        assert "The specified resource does not exist." in result.message
+        # Only token + GET: the refund POST never happened
+        assert len(responses.calls) == 2
+
+    @responses.activate
+    def test_refund_pending_status(self, paypal_provider):
+        """Refund accepted but still processing: PENDING."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={
+                "id": "ref_123",
+                "status": "PENDING",
+                "amount": {"value": "99.99", "currency_code": "EUR"},
+            },
+            status=201,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.PENDING
+        assert "PENDING" in result.message
+
+    @responses.activate
+    def test_refund_failed_status(self, paypal_provider):
+        """2xx with terminal FAILED refund status: FAILED result."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={"id": "ref_123", "status": "FAILED"},
+            status=201,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "failed" in result.message
+
+    @responses.activate
+    def test_refund_error_already_refunded(self, paypal_provider):
+        """422 already-refunded (real v2 top-level error shape): FAILED, no raise."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={
+                "name": "UNPROCESSABLE_ENTITY",
+                "message": "The requested action could not be performed.",
+                "details": [
+                    {
+                        "issue": "REFUND_EXCEEDS_ALLOWED_AMOUNT",
+                        "description": "Refund amount exceeds the remaining refundable amount.",
+                    }
+                ],
+            },
+            status=422,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "The requested action could not be performed." in result.message
+        structured = result.raw_response["structured_error"]
+        assert structured["name"] == "UNPROCESSABLE_ENTITY"
+        assert structured["details"][0]["issue"] == "REFUND_EXCEEDS_ALLOWED_AMOUNT"
+
+    @responses.activate
+    def test_refund_error_amount_mismatch(self, paypal_provider):
+        """422 amount mismatch (nested error shape): FAILED, no raise."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={
+                "error": {
+                    "name": "INVALID_REQUEST",
+                    "message": "The refund amount is invalid.",
+                    "details": [{"field": "amount", "issue": "Invalid amount format"}],
+                }
+            },
+            status=422,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.FAILED
+        structured = result.raw_response["structured_error"]
+        assert structured["name"] == "INVALID_REQUEST"
+        assert structured["message"] == "The refund amount is invalid."
+
+    @responses.activate
+    def test_refund_error_auth(self, paypal_provider):
+        """401 OAuth failure: FAILED, retryable message."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={"name": "AUTHENTICATION_FAILURE", "message": "Authentication failed."},
+            status=401,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "OAuth authentication failed" in result.message
+        assert "retryable" in result.message
+
+    @responses.activate
+    def test_refund_error_unparseable_body(self, paypal_provider):
+        """Non-JSON error body (e.g. empty 502): FAILED with HTTP status fallback."""
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            body="",
+            status=502,
+        )
+
+        result = paypal_provider.refund("cap_123")
+
+        assert result.status == ChargeStatus.FAILED
+        assert "HTTP 502" in result.message
+
+
+class TestFacadeRefundRoundTrip:
+    """Acceptance: Payments.refund("paypal", ...) dispatches to the provider."""
+
+    @responses.activate
+    def test_facade_refund_paypal_round_trip(self, paypal_provider):
+        """The facade refund branch reaches the PayPal provider and maps REFUNDED."""
+        from autopay.core.facade import Payments
+
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v1/oauth2/token",
+            json={"access_token": "test_token", "expires_in": 32400},
+            status=200,
+        )
+        responses.add(
+            responses.GET,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123",
+            json={
+                "id": "cap_123",
+                "status": "COMPLETED",
+                "amount": {"value": "99.99", "currency_code": "EUR"},
+            },
+            status=200,
+        )
+        responses.add(
+            responses.POST,
+            "https://api-m.sandbox.paypal.com/v2/payments/captures/cap_123/refunds",
+            json={
+                "id": "ref_123",
+                "status": "COMPLETED",
+                "amount": {"value": "5.50", "currency_code": "EUR"},
+            },
+            status=201,
+        )
+
+        with patch("autopay.core.facade.provider_factory", return_value=paypal_provider):
+            result = Payments.refund("paypal", "cap_123", Decimal("5.50"), "Customer request")
+
+        assert result.status == ChargeStatus.REFUNDED
+        assert result.amount_charged == Decimal("5.50")
+        assert result.currency == "EUR"
