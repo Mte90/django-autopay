@@ -50,20 +50,28 @@ class Payments:
         )
 
     @staticmethod
-    def save_method(payment):  # type: ignore[return-type]
+    def save_method(payment, subject=None):  # type: ignore[return-type]
         """Save the method after a successful on-session payment.
 
         Persists a SavedPaymentMethod row so callers that use the facade
         directly (without going through the bolt route) still get a DB row.
         Returns the SavedMethod value object, or None if the provider is
-        not autopay-capable or the payment has no associated user.
+        not autopay-capable or no subject is available.
+
+        subject: the instance of the configured AUTOPAY_SUBJECT_MODEL that
+        will own the saved method. Defaults to payment.user — the field the
+        consumer's substituted Payment model (django-payments PAYMENT_MODEL)
+        happens to expose. Pass subject explicitly when the payment-method
+        owner is a domain entity rather than the auth user on the payment.
         """
         from .models import _get_saved_method_model
 
         SavedPaymentMethod = _get_saved_method_model()
 
-        if payment.user_id is None:
+        if subject is None and payment.user_id is None:
             return None
+        if subject is None:
+            subject = payment.user
 
         provider = provider_factory(payment.variant)
         if not is_autopay_capable(provider):
@@ -72,7 +80,7 @@ class Payments:
         if saved is None:
             return None
         sm = SavedPaymentMethod.objects.create(
-            user=payment.user,
+            user=subject,
             gateway=saved.gateway,
             gateway_customer_id=saved.gateway_customer_id,
             gateway_method_id=saved.gateway_method_id,

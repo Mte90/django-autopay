@@ -11,7 +11,6 @@ import json
 import logging
 import uuid
 
-import django.contrib.auth.models
 from django.test import Client, override_settings
 from django.urls import reverse
 
@@ -349,17 +348,14 @@ class TestWebhookFacadeIntegration:
     """Integration tests for new webhook functionality (signal emission + status updates)."""
 
     def test_refund_action_marks_charge_refunded(
-        self, db, monkeypatch
+        self, db, monkeypatch, user
     ):
         """Provider returns action='refund' → ChargeRecord.status updated to 'refunded'."""
         from unittest.mock import MagicMock
         from autopay.core.result import ChargeStatus, WebhookEventResult
         from autopay.core.models import SavedPaymentMethod
 
-        # Create a ChargeRecord
-        user = django.contrib.auth.models.User.objects.create_user(
-            username="testuser1", password="testpass"
-        )
+        # Create a ChargeRecord owned by the configured subject
         saved_method = SavedPaymentMethod.objects.create(
             user=user,
             gateway="dummy",
@@ -406,7 +402,7 @@ class TestWebhookFacadeIntegration:
         assert charge.status != old_status
 
     def test_capture_completed_updates_charge_status(
-        self, db, monkeypatch
+        self, db, monkeypatch, user
     ):
         """Provider returns action='status_update' with new_status → ChargeRecord updated."""
         from unittest.mock import MagicMock
@@ -414,9 +410,6 @@ class TestWebhookFacadeIntegration:
         from autopay.core.models import SavedPaymentMethod
 
         # Create a ChargeRecord with PENDING status
-        user = django.contrib.auth.models.User.objects.create_user(
-            username="testuser2", password="testpass"
-        )
         saved_method = SavedPaymentMethod.objects.create(
             user=user,
             gateway="dummy",
@@ -464,7 +457,7 @@ class TestWebhookFacadeIntegration:
         assert charge.status != old_status
 
     def test_webhook_processed_signal_emitted(
-        self, db, monkeypatch
+        self, db, monkeypatch, user
     ):
         """webhook_processed signal is emitted after successful processing."""
         from unittest.mock import MagicMock
@@ -489,9 +482,6 @@ class TestWebhookFacadeIntegration:
         logger.setLevel(logging.DEBUG)
 
         # Create a ChargeRecord to trigger update action
-        user = django.contrib.auth.models.User.objects.create_user(
-            username="testuser3", password="testpass"
-        )
         saved_method = SavedPaymentMethod.objects.create(
             user=user,
             gateway="dummy",

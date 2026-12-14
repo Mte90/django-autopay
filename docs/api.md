@@ -394,10 +394,11 @@ def save_method(payment) -> SavedMethod | None
 
 **Parameters:**
 - `payment`: A completed payment object from the gateway
+- `subject`: Optional owner for the saved method — an instance of the model configured via `AUTOPAY_SUBJECT_MODEL`. Defaults to `payment.user`.
 
 **Returns:** `SavedMethod` value object (not the ORM instance) with the extracted vault/token, or `None` if:
 1. Gateway is not autopay-capable
-2. `payment.user` is `None`
+2. No subject is available (no `subject` passed and `payment.user` is `None`)
 3. The provider's `save_method` returned `None`
 
 **Important:** The return is a value object. `save_method` already persists the `SavedPaymentMethod` row — `saved_method.id` is its primary key. Store that id on your own models' FKs (e.g., `my_model.saved_method_id = saved_method.id`).
@@ -424,7 +425,7 @@ def sync_saved_methods(user) -> list[SavedMethodProtocol]
 ```
 
 **Parameters:**
-- `user`: Django user object
+- `user`: The owning subject — the auth user by default, or the instance of the configured `AUTOPAY_SUBJECT_MODEL`
 
 **Returns:** List of `SavedMethodProtocol` objects representing active methods
 
@@ -631,7 +632,7 @@ def list_saved_methods(user) -> list[SavedMethod]
 ```
 
 **Parameters:**
-- `user`: Django user object
+- `user`: The owning subject — the auth user by default, or the instance of the configured `AUTOPAY_SUBJECT_MODEL`
 
 **Returns:** List of `SavedMethod` value objects for active methods
 

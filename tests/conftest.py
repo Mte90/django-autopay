@@ -275,7 +275,12 @@ class UnsupportedAutopayProvider(AutopayProvider):
 
 @pytest.fixture
 def user(django_user_model):
-    """Crea un user per i test."""
+    """Crea l'owner per i test: auth user di default, SubjectModel nel run
+    subject-mode (DJANGO_SETTINGS_MODULE=tests.settings_subject)."""
+    if getattr(settings, "AUTOPAY_SUBJECT_MODEL", None) == "tests_subject.SubjectModel":
+        from tests_subject.models import SubjectModel
+
+        return SubjectModel.objects.create(name="Test Subject")
     return django_user_model.objects.create_user(
         username="testuser",
         email="test@example.com",

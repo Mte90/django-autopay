@@ -14,6 +14,7 @@ pytest.importorskip("django_bolt")
 
 from decimal import Decimal
 
+from django.conf import settings
 from django.test import override_settings
 
 from autopay.api.bolt import api
@@ -31,7 +32,15 @@ from autopay.api.schemas import (
 from autopay.core.facade import Payments
 from autopay.core.models import ProcessedWebhookEvent, SavedPaymentMethod
 
-pytestmark = [pytest.mark.django_db]
+pytestmark = [
+    pytest.mark.django_db,
+    # The bolt API binds ownership to request.user (auth user) by design;
+    # subject-model runs cover the facade paths instead.
+    pytest.mark.skipif(
+        getattr(settings, "AUTOPAY_SUBJECT_MODEL", None) is not None,
+        reason="bolt API is request.user-bound; subject-model mode covers the facade",
+    ),
+]
 
 
 @pytest.fixture

@@ -37,6 +37,7 @@ This model is the single source of truth for the app: it contains the reference 
 
 **Properties:**
 - `needs_validation` — True if never validated or last validation is older than 1 day
+- `subject` — Read/write alias for `user`, the configured subject instance (see [Configuration: AUTOPAY_SUBJECT_MODEL](configuration.md#autopay_subject_model))
 
 ---
 

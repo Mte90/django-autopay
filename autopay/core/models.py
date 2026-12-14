@@ -3,6 +3,26 @@ from django.conf import settings
 from django.db import models
 
 
+def get_subject_model_ref() -> str:
+    """FK target for the payment-method subject, as "app_label.ModelName".
+
+    AUTOPAY_SUBJECT_MODEL when set, else settings.AUTH_USER_MODEL (the default,
+    so existing deployments are unaffected). Resolved once per process at
+    model-definition time — the same constraint as AUTH_USER_MODEL: changing
+    it requires a separate settings module, not override_settings. The
+    shipped migration inlines the same expression so it resolves per project
+    and stays valid for any target (see README, "Configurable subject model").
+    """
+    return getattr(settings, "AUTOPAY_SUBJECT_MODEL", None) or settings.AUTH_USER_MODEL
+
+
+def get_subject_model():
+    """Return the configured subject model class (like get_user_model())."""
+    from django.apps import apps
+
+    return apps.get_model(get_subject_model_ref())
+
+
 class SavedPaymentMethod(models.Model):
     """Saved token / mandate. NO card data, only gateway-side references.
     
@@ -13,7 +33,7 @@ class SavedPaymentMethod(models.Model):
     which dispatches on `provider_factory(saved_method.gateway)`.
     """
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
+        get_subject_model_ref(),
         on_delete=models.CASCADE,
         related_name="saved_payment_methods",
     )
@@ -60,6 +80,20 @@ class SavedPaymentMethod(models.Model):
             metadata=self.metadata,
             id=self.pk,
         )
+
+    @property
+    def subject(self):
+        """Alias for `user`: the configured AUTOPAY_SUBJECT_MODEL instance.
+
+        The column keeps the historical name `user` so existing deployments,
+        queries and consumers stay byte-for-byte compatible; new subject-mode
+        code can use the domain-accurate name.
+        """
+        return self.user
+
+    @subject.setter
+    def subject(self, value):
+        self.user = value
 
     @property
     def needs_validation(self) -> bool:
@@ -110,7 +144,7 @@ class RefreshAttempt(models.Model):
     status = models.CharField(max_length=16, default="pending")  # pending | confirmed | expired | failed
     reason = models.CharField(max_length=64, blank=True)  # "expired_card" | "revoked" | "sca_required" | "manual"
     initiated_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
+        get_subject_model_ref(),
         on_delete=models.SET_NULL, null=True, blank=True
     )
     created_at = models.DateTimeField(auto_now_add=True)

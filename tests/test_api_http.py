@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from django.conf import settings
 
 from autopay.api import bolt
 from autopay.api.schemas import (
@@ -27,6 +28,13 @@ from autopay.api.schemas import (
 from autopay.core.result import ChargeStatus
 
 MODULE = "autopay.api.bolt"
+
+# The bolt API binds ownership to request.user (auth user) by design;
+# subject-model runs cover the facade paths instead.
+pytestmark = pytest.mark.skipif(
+    getattr(settings, "AUTOPAY_SUBJECT_MODEL", None) is not None,
+    reason="bolt API is request.user-bound; subject-model mode covers the facade",
+)
 
 
 class FakeRequest:

@@ -538,13 +538,9 @@ class TestFacadeSaveMethod:
                 assert result is None
 
     @pytest.mark.django_db
-    def test_save_method_success(self, django_user_model):
+    def test_save_method_success(self, user):
         """Test save_method persists a SavedPaymentMethod and returns it."""
         from autopay.models import SavedPaymentMethod
-
-        user = django_user_model.objects.create_user(
-            username="save_method_user", password="x"
-        )
 
         class CapableProvider(AutopayProvider):
             SUPPORTS_OFF_SESSION_CHARGE = True
@@ -587,14 +583,11 @@ class TestFacadeSaveMethod:
                 assert sm.user_id == user.id
 
     @pytest.mark.django_db
-    def test_save_method_uses_configured_model(self, monkeypatch, django_user_model):
+    def test_save_method_uses_configured_model(self, monkeypatch, user):
         """save_method persists through _get_saved_method_model, honoring
         AUTOPAY_SAVED_METHOD_MODEL (previously the setting was a no-op)."""
         from autopay.models import SavedPaymentMethod
 
-        user = django_user_model.objects.create_user(
-            username="save_method_configured_model", password="x"
-        )
         created_kwargs = {}
 
         class FakeManager:
@@ -639,12 +632,8 @@ class TestFacadeSaveMethod:
         assert created_kwargs["user"] == user
 
     @pytest.mark.django_db
-    def test_save_method_provider_returns_none(self, django_user_model):
+    def test_save_method_provider_returns_none(self, user):
         """Test save_method returns None when provider.save_method returns None."""
-        user = django_user_model.objects.create_user(
-            username="save_none_user", password="x"
-        )
-
         class CapableButEmptyProvider(AutopayProvider):
             SUPPORTS_OFF_SESSION_CHARGE = True
             SUPPORTS_SAVE_METHOD = True

@@ -109,10 +109,12 @@ Optional callable path for custom customer ID lookup. Defaults to searching `Sav
 # settings.py
 AUTOPAY_CUSTOMER_LOOKUP = "myapp.payments.get_customer_id"
 
-# The callable must accept (user, variant_name) and return str | None
-def get_customer_id(user, variant_name):
+# The callable must accept (subject, variant_name) and return str | None,
+# where subject is the configured AUTOPAY_SUBJECT_MODEL instance
+# (the auth user by default)
+def get_customer_id(subject, variant_name):
     # Custom logic to find gateway customer ID
-    return CustomCustomer.objects.get(user=user, gateway=variant_name).gateway_id
+    return CustomCustomer.objects.get(user=subject, gateway=variant_name).gateway_id
 ```
 
 ### AUTOPAY_SAVED_METHOD_MODEL
@@ -127,6 +129,19 @@ AUTOPAY_SAVED_METHOD_MODEL = "myapp.CustomSavedMethod"
 ```
 
 A custom model must provide the same fields the facade and the API rely on (user, gateway, gateway method id, token data — see [Models](models.md)) and the `as_saved_method()` method returning the `SavedMethod` value object — every facade path and API handler calls it. Most projects should leave this unset.
+
+### AUTOPAY_SUBJECT_MODEL
+
+Optional override for the model that owns saved payment methods. Value is a Django model label (`"app_label.ModelName"`). Point it at a domain model (e.g. a `Customer`) when payment methods must not belong to Django auth users — the `SavedPaymentMethod.user` and `RefreshAttempt.initiated_by` foreign keys follow it.
+
+**Default:** `None` (uses `settings.AUTH_USER_MODEL` — existing deployments are unchanged)
+
+```python
+# settings.py
+AUTOPAY_SUBJECT_MODEL = "myapp.Customer"
+```
+
+The FK column keeps the name `user` (query with `filter(user=customer)`), with a `subject` property alias for domain-accurate reads and writes. The setting is resolved once per process at startup — like `AUTH_USER_MODEL`, it cannot be changed with `override_settings`; run the test suite against a separate settings module instead. See the README section "Configurable subject model" for how the shipped migrations stay valid for any target, and note that the django-bolt REST API binds ownership to `request.user` and is not available in subject-model deployments — use the `Payments` facade instead.
 
 ## Django-payments Settings
 
