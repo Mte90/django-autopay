@@ -22,7 +22,7 @@ classifiers = [
     "Topic :: Office/Business :: Financial",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-keywords = ["django", "payments", "recurring-billing", "off-session", "stripe", "paypal", "mollie"]
+keywords = ["django", "payments", "recurring-billing", "off-session", "stripe", "paypal", "mollie", "nexi"]
 dependencies = [
     "django-payments>=4.0",
     "Django>=5.2",
@@ -30,6 +30,7 @@ dependencies = [
 
 [project.optional-dependencies]
 paypal = ["requests>=2.31"]
+nexi = ["requests>=2.31"]
 api = ['django-bolt>=0.4; python_version >= "3.12"']
 mollie = ["mollie-api-python>=4.0", "django-payments-mollie>=0.0.1"]
 stripe = ["stripe>=8.0"]

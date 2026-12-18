@@ -32,6 +32,7 @@ nav:
       - PayPal: providers/paypal.md
       - Stripe: providers/stripe.md
       - Mollie: providers/mollie.md
+      - Nexi: providers/nexi.md
       - Extending: providers/extending.md
   - Examples:
       - SaaS subscription: examples/saas_subscription.md

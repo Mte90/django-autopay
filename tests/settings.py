@@ -23,6 +23,7 @@ PAYMENT_VARIANTS = {
     "paypal": ("autopay.providers.paypal.PaypalAutopayProvider", {"client_id": "test", "secret": "test"}),
     "stripe": ("autopay.providers.stripe.StripeAutopayProvider", {"api_key": "sk_test_dummy"}),
     "mollie": ("autopay.providers.mollie.MollieAutopayProvider", {"api_key": "test_dummy"}),
+    "nexi": ("autopay.providers.nexi.NexiAutopayProvider", {"api_key": "test_dummy", "base_url": "https://xpaysandbox.nexigroup.com/api/phoenix-0.0/psp/api/v1"}),
     "dummy": ("autopay.dummy.DummyAutopayProvider", {}),
 }
 
