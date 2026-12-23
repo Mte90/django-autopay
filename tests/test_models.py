@@ -64,9 +64,9 @@ class TestSavedPaymentMethod:
                 display_label="Different card",
             )
 
-    def test_unique_constraint_allows_different_gateway(self, user):
-        """Same gateway_method_id is not allowed (unique=True on gateway_method_id)."""
-        # gateway_method_id has unique=True, so same ID is not allowed even with different gateway
+    def test_shared_token_allows_different_gateways(self, user):
+        """Same gateway_method_id is allowed across different gateways."""
+        # With shared tokens, same gateway_method_id can be used by different gateways
         SavedPaymentMethod.objects.create(
             user=user,
             gateway="stripe",
@@ -76,17 +76,124 @@ class TestSavedPaymentMethod:
             display_label="Stripe card",
         )
 
+        # Also allowed with PayPal (different gateway)
+        SavedPaymentMethod.objects.create(
+            user=user,
+            gateway="paypal",
+            gateway_customer_id="cus_paypal",
+            gateway_method_id="pm_same_id",  # Same ID - allowed because gateway differs
+            method_type="paypal",
+            display_label="PayPal account",
+        )
+
+        # Both should exist
+        assert SavedPaymentMethod.objects.filter(user=user, gateway_method_id="pm_same_id").count() == 2
+
+
+@pytest.mark.django_db
+class TestSharedGatewayTokens:
+    """Tests for shared gateway tokens across multiple users."""
+
+    def test_shared_token_across_different_users(self, user):
+        """Same gateway_method_id can be shared across different users."""
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        user_a = User.objects.create_user(username="user_a", password="pass")
+        user_b = User.objects.create_user(username="user_b", password="pass")
+
+        method_id = "pm_shared_123"
+        
+        # Create for user A
+        sm_a = SavedPaymentMethod.objects.create(
+            user=user_a,
+            gateway="stripe",
+            gateway_customer_id="cus_a",
+            gateway_method_id=method_id,
+            method_type="card",
+            display_label="Shared card",
+        )
+        
+        # Create for user B - should succeed now
+        sm_b = SavedPaymentMethod.objects.create(
+            user=user_b,
+            gateway="stripe",
+            gateway_customer_id="cus_b",
+            gateway_method_id=method_id,
+            method_type="card",
+            display_label="Shared card",
+        )
+        
+        # Both should exist
+        assert sm_a.pk is not None
+        assert sm_b.pk is not None
+        assert sm_a.user == user_a
+        assert sm_b.user == user_b
+        assert sm_a.gateway_method_id == sm_b.gateway_method_id == method_id
+        
+        # Both should be retrievable
+        assert SavedPaymentMethod.objects.filter(user=user_a, gateway_method_id=method_id).count() == 1
+        assert SavedPaymentMethod.objects.filter(user=user_b, gateway_method_id=method_id).count() == 1
+
+    def test_duplicate_token_for_same_user_raises(self, user):
+        """Same user + same gateway + same gateway_method_id raises IntegrityError."""
+        method_id = "pm_duplicate_123"
+        
+        # First creation succeeds
+        _ = SavedPaymentMethod.objects.create(
+            user=user,
+            gateway="stripe",
+            gateway_customer_id="cus_a",
+            gateway_method_id=method_id,
+            method_type="card",
+            display_label="Card 1",
+        )
+        
+        # Second creation with same user/gateway/method_id should fail
         with pytest.raises(IntegrityError), transaction.atomic():
             SavedPaymentMethod.objects.create(
                 user=user,
-                gateway="paypal",
-                gateway_customer_id="cus_paypal",
-                gateway_method_id="pm_same_id",  # Same ID - not allowed due to unique=True
-                method_type="paypal",
-                display_label="PayPal account",
+                gateway="stripe",
+                gateway_customer_id="cus_b",
+                gateway_method_id=method_id,  # Same as above
+                method_type="card",
+                display_label="Card 2",
             )
+        
+        # Only one row should exist
+        assert SavedPaymentMethod.objects.filter(
+            user=user, gateway="stripe", gateway_method_id=method_id
+        ).count() == 1
 
-    def test_query_active_methods(self, user):
+    def test_different_users_same_gateway_different_method_id_allowed(self, user):
+        """Different users can have same gateway + different gateway_method_id."""
+        from django.contrib.auth import get_user_model
+
+        User = get_user_model()
+        user_a = User.objects.create_user(username="user_a", password="pass")
+        user_b = User.objects.create_user(username="user_b", password="pass")
+
+        method_a = "pm_user_a"
+        method_b = "pm_user_b"
+        
+        SavedPaymentMethod.objects.create(
+            user=user_a,
+            gateway="stripe",
+            gateway_customer_id="cus_a",
+            gateway_method_id=method_a,
+            method_type="card",
+        )
+        
+        SavedPaymentMethod.objects.create(
+            user=user_b,
+            gateway="stripe",
+            gateway_customer_id="cus_b",
+            gateway_method_id=method_b,
+            method_type="card",
+        )
+        
+        assert SavedPaymentMethod.objects.filter(user=user_a, gateway="stripe").count() == 1
+        assert SavedPaymentMethod.objects.filter(user=user_b, gateway="stripe").count() == 1
         """Query to filter active methods."""
         SavedPaymentMethod.objects.create(
             user=user,

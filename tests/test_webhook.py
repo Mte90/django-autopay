@@ -352,8 +352,9 @@ class TestWebhookFacadeIntegration:
     ):
         """Provider returns action='refund' → ChargeRecord.status updated to 'refunded'."""
         from unittest.mock import MagicMock
-        from autopay.core.result import ChargeStatus, WebhookEventResult
+
         from autopay.core.models import SavedPaymentMethod
+        from autopay.core.result import ChargeStatus, WebhookEventResult
 
         # Create a ChargeRecord owned by the configured subject
         saved_method = SavedPaymentMethod.objects.create(
@@ -406,8 +407,9 @@ class TestWebhookFacadeIntegration:
     ):
         """Provider returns action='status_update' with new_status → ChargeRecord updated."""
         from unittest.mock import MagicMock
-        from autopay.core.result import ChargeStatus, WebhookEventResult
+
         from autopay.core.models import SavedPaymentMethod
+        from autopay.core.result import ChargeStatus, WebhookEventResult
 
         # Create a ChargeRecord with PENDING status
         saved_method = SavedPaymentMethod.objects.create(
@@ -461,9 +463,9 @@ class TestWebhookFacadeIntegration:
     ):
         """webhook_processed signal is emitted after successful processing."""
         from unittest.mock import MagicMock
-        from django.dispatch import receiver
-        from autopay.core.result import ChargeStatus, WebhookEventResult
+
         from autopay.core.models import SavedPaymentMethod
+        from autopay.core.result import ChargeStatus, WebhookEventResult
 
         # Received call kwargs
         captured = []
@@ -542,6 +544,7 @@ class TestWebhookFacadeIntegration:
     ):
         """Signal is NOT emitted when webhook fails to process."""
         from unittest.mock import MagicMock
+
         from autopay.core.result import WebhookEventResult
 
         # Track if signal was emitted

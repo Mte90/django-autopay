@@ -39,7 +39,7 @@ class SavedPaymentMethod(models.Model):
     )
     gateway = models.CharField(max_length=32, db_index=True)  # "paypal" | "mollie" | "stripe"
     gateway_customer_id = models.CharField(max_length=128)
-    gateway_method_id = models.CharField(max_length=128, unique=True)
+    gateway_method_id = models.CharField(max_length=128)
     method_type = models.CharField(max_length=32)  # "card" | "paypal" | "sepa" | "ideal"
     display_label = models.CharField(max_length=128)
     is_default = models.BooleanField(default=False)
@@ -56,7 +56,7 @@ class SavedPaymentMethod(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     
     class Meta:
-        unique_together = ("gateway", "gateway_method_id")
+        unique_together = ("user", "gateway", "gateway_method_id")
         indexes = [  # noqa: RUF012
             models.Index(fields=["user", "is_active", "is_default"]),
             models.Index(fields=["gateway", "gateway_customer_id"]),
